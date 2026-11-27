@@ -71,7 +71,7 @@ seeds.
 
 #### Supported Chains
 
-The crawler supports crawling Bitcoin mainnet, testnet, and signet nodes.
+The crawler supports crawling Bitcoin mainnet, testnet3, testnet4, testnet5, and signet nodes.
 
 #### Statistics
 

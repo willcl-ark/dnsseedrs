@@ -248,6 +248,7 @@ fn min_blocks(chain: &Network) -> i32 {
         Network::Bitcoin => 880000,
         Network::Testnet(TestnetVersion::V3) => 3600000,
         Network::Testnet(TestnetVersion::V4) => 65000,
+        Network::Testnet(TestnetVersion::V5) => 8000,
         Network::Signet => 230000,
         _ => 1,
     }

@@ -68,7 +68,7 @@ See `example-configuration.nix` for a mainnet + signet setup.
 |---|---|---|---|
 | `enable` | bool | `false` | Enable this instance |
 | `package` | package | `pkgs.dnsseedrs` | Package to use |
-| `chain` | enum | *(required)* | `"main"`, `"test"`, `"testnet4"`, or `"signet"` |
+| `chain` | enum | *(required)* | `"main"`, `"test"`, `"testnet4"`, `"testnet5"`, or `"signet"` |
 | `seedDomain` | string | *(required)* | Domain to serve DNS results for |
 | `serverName` | string | *(required)* | This server's domain (NS target) |
 | `soaRname` | string | *(required)* | SOA rname field value |
