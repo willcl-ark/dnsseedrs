@@ -5,7 +5,6 @@ use crate::dnssec::{parse_dns_keys_dir, DnsSigningKey, RecordsToSign};
 
 use std::{
     collections::{HashMap, HashSet},
-    io::BufReader as StdBufReader,
     net::IpAddr,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     str::FromStr,
@@ -13,16 +12,6 @@ use std::{
     time,
 };
 
-use bitcoin::{
-    consensus::{Decodable, Encodable},
-    network::Network,
-    p2p::{
-        address::Address,
-        message::{NetworkMessage, RawNetworkMessage, MAX_MSG_SIZE},
-        message_network::VersionMessage,
-        Magic, ServiceFlags,
-    },
-};
 use domain::{
     base::{
         iana::{rcode::Rcode, rtype::Rtype, Class, SecAlg},
@@ -41,6 +30,13 @@ use domain::{
     sign::{key::SigningKey, records::FamilyName},
 };
 use log::{debug, info};
+use network::Network;
+use p2p::{
+    address::Address,
+    message::{NetworkMessage, V1NetworkMessage, MAX_MSG_SIZE},
+    message_network::{UserAgent, VersionMessage},
+    Magic, NetworkExt, ProtocolVersion, ServiceFlags,
+};
 use rand::{
     seq::{index::sample, SliceRandom},
     thread_rng, Rng,
@@ -243,7 +239,7 @@ async fn probe_bitcoin_v1_version(
         port: 0,
     };
     let ver_msg = VersionMessage {
-        version: 70016,
+        version: ProtocolVersion::WTXID_RELAY_VERSION,
         services: ServiceFlags::NONE,
         timestamp: i64::try_from(
             time::SystemTime::now()
@@ -255,15 +251,16 @@ async fn probe_bitcoin_v1_version(
         receiver: addr_them,
         sender: addr_me,
         nonce: 0,
-        user_agent: "/dnsseedrs:0.2.0/".to_string(),
+        user_agent: UserAgent::from_nonstandard(&"/dnsseedrs:0.2.0/"),
         start_height: -1,
         relay: false,
     };
 
-    let net_magic = chain.magic();
-    let mut write_buf = Vec::<u8>::new();
-    RawNetworkMessage::new(net_magic, NetworkMessage::Version(ver_msg))
-        .consensus_encode(&mut write_buf)?;
+    let net_magic = chain.default_network_magic();
+    let write_buf = encoding::encode_to_vec(&V1NetworkMessage::new(
+        net_magic,
+        NetworkMessage::Version(ver_msg),
+    ));
     stream.write_all(&write_buf).await?;
     stream.flush().await?;
 
@@ -298,8 +295,7 @@ async fn probe_bitcoin_v1_version(
         reader.read_exact(&mut checksum).await?;
         msg.extend(checksum);
 
-        let mut msg_reader = StdBufReader::new(msg.as_slice());
-        let msg = RawNetworkMessage::consensus_decode(&mut msg_reader)
+        let msg = encoding::decode_from_slice::<V1NetworkMessage>(&msg)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         if let NetworkMessage::Version(_) = msg.payload() {
             return Ok(());
@@ -1144,7 +1140,7 @@ mod tests {
         sample_cached_addrs, CachedAddrs, MAX_DNS_RESULTS,
     };
     use crate::common::NodeInfo;
-    use bitcoin::p2p::ServiceFlags;
+    use p2p::ServiceFlags;
     use rand::{rngs::StdRng, SeedableRng};
     use std::{
         collections::{HashMap, HashSet},

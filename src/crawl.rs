@@ -6,7 +6,6 @@ use crate::{
 use std::{
     collections::VecDeque,
     error::Error,
-    io::BufReader as StdBufReader,
     net::{IpAddr, SocketAddr},
     str::FromStr,
     sync::{
@@ -19,19 +18,13 @@ use std::{
 use base32ct::{Base32Unpadded, Encoding};
 use bip324::futures::Protocol as V2Protocol;
 use bip324::io::Payload;
-use bip324::serde::{
-    deserialize as V2Deserialize, serialize as V2Serialize, NetworkMessage as V2NetworkMessage,
-};
-use bitcoin::{
-    consensus::{Decodable, Encodable},
-    p2p::{
-        address::{AddrV2, Address},
-        message::{NetworkMessage, RawNetworkMessage, MAX_MSG_SIZE},
-        message_network::VersionMessage,
-        Magic, ServiceFlags,
-    },
-};
 use log::{debug, info, warn};
+use p2p::{
+    address::{AddrV2, Address},
+    message::{NetworkMessage, Pong, V1NetworkMessage, V2NetworkMessage, MAX_MSG_SIZE},
+    message_network::{UserAgent, VersionMessage},
+    Magic, NetworkExt, ProtocolVersion, ServiceFlags,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use sha3::{Digest, Sha3_256};
 use tokio::{
@@ -274,7 +267,7 @@ async fn get_node_addrs_v1(
     let mut write_buf = Vec::<u8>::new();
     let (mut read_sock, mut write_sock) = sock.split();
 
-    let net_magic = net_status.chain.magic();
+    let net_magic = net_status.chain.default_network_magic();
 
     // Prep Version message
     let addr_them = match &node.addr.host {
@@ -300,7 +293,7 @@ async fn get_node_addrs_v1(
         port: 0,
     };
     let ver_msg = VersionMessage {
-        version: 70016,
+        version: ProtocolVersion::WTXID_RELAY_VERSION,
         services: ServiceFlags::NONE,
         timestamp: i64::try_from(
             time::SystemTime::now()
@@ -312,18 +305,22 @@ async fn get_node_addrs_v1(
         receiver: addr_them,
         sender: addr_me,
         nonce: 0,
-        user_agent: "/crawlrs:0.2.0/".to_string(),
+        user_agent: UserAgent::from_nonstandard(&"/crawlrs:0.2.0/"),
         start_height: -1,
         relay: false,
     };
 
     // Send version message
-    RawNetworkMessage::new(net_magic, NetworkMessage::Version(ver_msg))
-        .consensus_encode(&mut write_buf)?;
+    encoding::encode_to_writer(
+        &V1NetworkMessage::new(net_magic, NetworkMessage::Version(ver_msg)),
+        &mut write_buf,
+    )?;
 
     // Send sendaddrv2 message
-    RawNetworkMessage::new(net_magic, NetworkMessage::SendAddrV2 {})
-        .consensus_encode(&mut write_buf)?;
+    encoding::encode_to_writer(
+        &V1NetworkMessage::new(net_magic, NetworkMessage::SendAddrV2 {}),
+        &mut write_buf,
+    )?;
     write_sock.write_all(&write_buf).await?;
     write_sock.flush().await?;
     write_buf.clear();
@@ -371,8 +368,7 @@ async fn get_node_addrs_v1(
         msg.extend(checksum);
 
         // Now let rust-bitcoin do its decoding
-        let mut msg_reader = StdBufReader::new(msg.as_slice());
-        let msg = match RawNetworkMessage::consensus_decode(&mut msg_reader) {
+        let msg = match encoding::decode_from_slice::<V1NetworkMessage>(&msg) {
             Ok(m) => m,
             Err(e) => {
                 return Err(std::io::Error::other(e.to_string()));
@@ -381,12 +377,16 @@ async fn get_node_addrs_v1(
         match msg.payload() {
             NetworkMessage::Version(ver) => {
                 // Send verack
-                RawNetworkMessage::new(net_magic, NetworkMessage::Verack {})
-                    .consensus_encode(&mut write_buf)?;
+                encoding::encode_to_writer(
+                    &V1NetworkMessage::new(net_magic, NetworkMessage::Verack {}),
+                    &mut write_buf,
+                )?;
 
                 // Send getaddr
-                RawNetworkMessage::new(net_magic, NetworkMessage::GetAddr {})
-                    .consensus_encode(&mut write_buf)?;
+                encoding::encode_to_writer(
+                    &V1NetworkMessage::new(net_magic, NetworkMessage::GetAddr {}),
+                    &mut write_buf,
+                )?;
 
                 let mut new_info = node.clone();
                 new_info.last_tried = tried_timestamp;
@@ -394,10 +394,10 @@ async fn get_node_addrs_v1(
                     .duration_since(time::UNIX_EPOCH)
                     .unwrap()
                     .as_secs();
-                new_info.user_agent.clone_from(&ver.user_agent);
+                new_info.user_agent = ver.user_agent.to_string();
                 new_info.services = ver.services.to_u64();
                 new_info.starting_height = ver.start_height;
-                new_info.protocol_version = ver.version;
+                new_info.protocol_version = u32::from(ver.version);
                 ret_addrs.push(CrawledNode::UpdatedInfo(CrawlInfo {
                     node_info: new_info,
                     age,
@@ -405,10 +405,10 @@ async fn get_node_addrs_v1(
             }
             NetworkMessage::Addr(addrs) => {
                 debug!("Received addrv1 from {}", node.addr);
-                for (_, a) in addrs {
-                    if let Ok(s) = a.socket_addr() {
+                for a in &addrs.0 {
+                    if let Ok(s) = a.address.socket_addr() {
                         if let Ok(mut new_info) = NodeInfo::new(s.to_string()) {
-                            new_info.services = a.services.to_u64();
+                            new_info.services = a.address.services.to_u64();
                             ret_addrs.push(CrawledNode::NewNode(
                                 CrawlInfo {
                                     node_info: new_info,
@@ -423,14 +423,13 @@ async fn get_node_addrs_v1(
             }
             NetworkMessage::AddrV2(addrs) => {
                 debug!("Received addrv2 from {}", node.addr);
-                for a in addrs {
+                for a in &addrs.0 {
                     let addrstr = match a.addr {
                         AddrV2::Ipv4(..) | AddrV2::Ipv6(..) => match a.socket_addr() {
                             Ok(s) => Ok(s.to_string()),
                             Err(..) => Err("IP type address couldn't be turned into SocketAddr"),
                         },
                         AddrV2::Cjdns(ip) => Ok(format!("[{}]:{}", ip, a.port)),
-                        AddrV2::TorV2(..) => Err("who's advertising torv2????"),
                         AddrV2::TorV3(host) => {
                             let mut to_hash: Vec<u8> = vec![];
                             to_hash.extend_from_slice(b".onion checksum");
@@ -477,8 +476,10 @@ async fn get_node_addrs_v1(
                 break;
             }
             NetworkMessage::Ping(ping) => {
-                RawNetworkMessage::new(net_magic, NetworkMessage::Pong(*ping))
-                    .consensus_encode(&mut write_buf)?;
+                encoding::encode_to_writer(
+                    &V1NetworkMessage::new(net_magic, NetworkMessage::Pong(Pong::from_ping(ping))),
+                    &mut write_buf,
+                )?;
             }
             _ => (),
         };
@@ -488,6 +489,11 @@ async fn get_node_addrs_v1(
     }
     Ok(ret_addrs)
 }
+
+fn v2_payload(msg: NetworkMessage) -> Payload {
+    Payload::genuine(encoding::encode_to_vec(&V2NetworkMessage::new(msg)))
+}
+
 async fn get_node_addrs_v2(
     sock: &mut TcpStream,
     node: &NodeInfo,
@@ -522,7 +528,7 @@ async fn get_node_addrs_v2(
         port: 0,
     };
     let ver_msg = VersionMessage {
-        version: 70016,
+        version: ProtocolVersion::WTXID_RELAY_VERSION,
         services: ServiceFlags::NONE,
         timestamp: i64::try_from(
             time::SystemTime::now()
@@ -534,7 +540,7 @@ async fn get_node_addrs_v2(
         receiver: addr_them,
         sender: addr_me,
         nonce: 0,
-        user_agent: "/crawlrs:0.2.0/".to_string(),
+        user_agent: UserAgent::from_nonstandard(&"/crawlrs:0.2.0/"),
         start_height: -1,
         relay: false,
     };
@@ -542,7 +548,7 @@ async fn get_node_addrs_v2(
     let (read_sock, write_sock) = sock.split();
     let reader = AsyncBufReader::new(read_sock);
     let mut protocol = match V2Protocol::new(
-        net_status.chain,
+        net_status.chain.default_network_magic(),
         bip324::Role::Initiator,
         None,
         None, // no garbage or decoys
@@ -560,17 +566,13 @@ async fn get_node_addrs_v2(
 
     // Send version and sendaddrv2 messages
     if let Err(e) = protocol
-        .write(&Payload::genuine(V2Serialize(V2NetworkMessage::Version(
-            ver_msg,
-        ))))
+        .write(&v2_payload(NetworkMessage::Version(ver_msg)))
         .await
     {
         return Err(Box::new(std::io::Error::other(e.to_string())));
     }
     if let Err(e) = protocol
-        .write(&Payload::genuine(V2Serialize(
-            V2NetworkMessage::SendAddrV2 {},
-        )))
+        .write(&v2_payload(NetworkMessage::SendAddrV2))
         .await
     {
         return Err(Box::new(std::io::Error::other(e.to_string())));
@@ -585,8 +587,8 @@ async fn get_node_addrs_v2(
                 return Err(Box::new(std::io::Error::other(e.to_string())));
             }
         };
-        let msg = match V2Deserialize(response.contents()) {
-            Ok(m) => m,
+        let msg = match encoding::decode_from_slice::<V2NetworkMessage>(response.contents()) {
+            Ok(m) => m.into_payload(),
             Err(e) => {
                 return Err(Box::new(std::io::Error::other(e.to_string())));
             }
@@ -594,16 +596,10 @@ async fn get_node_addrs_v2(
         match msg {
             NetworkMessage::Version(ver) => {
                 // Send verack and getaddr
-                if let Err(e) = protocol
-                    .write(&Payload::genuine(V2Serialize(V2NetworkMessage::Verack {})))
-                    .await
-                {
+                if let Err(e) = protocol.write(&v2_payload(NetworkMessage::Verack)).await {
                     return Err(Box::new(std::io::Error::other(e.to_string())));
                 }
-                if let Err(e) = protocol
-                    .write(&Payload::genuine(V2Serialize(V2NetworkMessage::GetAddr {})))
-                    .await
-                {
+                if let Err(e) = protocol.write(&v2_payload(NetworkMessage::GetAddr)).await {
                     return Err(Box::new(std::io::Error::other(e.to_string())));
                 }
 
@@ -613,10 +609,10 @@ async fn get_node_addrs_v2(
                     .duration_since(time::UNIX_EPOCH)
                     .unwrap()
                     .as_secs();
-                new_info.user_agent.clone_from(&ver.user_agent);
+                new_info.user_agent = ver.user_agent.to_string();
                 new_info.services = ver.services.to_u64();
                 new_info.starting_height = ver.start_height;
-                new_info.protocol_version = ver.version;
+                new_info.protocol_version = u32::from(ver.version);
                 ret_addrs.push(CrawledNode::UpdatedInfo(CrawlInfo {
                     node_info: new_info,
                     age,
@@ -624,10 +620,10 @@ async fn get_node_addrs_v2(
             }
             NetworkMessage::Addr(addrs) => {
                 debug!("Received addrv1 from {}", node.addr);
-                for (_, a) in addrs {
-                    if let Ok(s) = a.socket_addr() {
+                for a in &addrs.0 {
+                    if let Ok(s) = a.address.socket_addr() {
                         if let Ok(mut new_info) = NodeInfo::new(s.to_string()) {
-                            new_info.services = a.services.to_u64();
+                            new_info.services = a.address.services.to_u64();
                             ret_addrs.push(CrawledNode::NewNode(
                                 CrawlInfo {
                                     node_info: new_info,
@@ -642,14 +638,13 @@ async fn get_node_addrs_v2(
             }
             NetworkMessage::AddrV2(addrs) => {
                 debug!("Received addrv2 from {}", node.addr);
-                for a in addrs {
+                for a in &addrs.0 {
                     let addrstr = match a.addr {
                         AddrV2::Ipv4(..) | AddrV2::Ipv6(..) => match a.socket_addr() {
                             Ok(s) => Ok(s.to_string()),
                             Err(..) => Err("IP type address couldn't be turned into SocketAddr"),
                         },
                         AddrV2::Cjdns(ip) => Ok(format!("[{}]:{}", ip, a.port)),
-                        AddrV2::TorV2(..) => Err("who's advertising torv2????"),
                         AddrV2::TorV3(host) => {
                             let mut to_hash: Vec<u8> = vec![];
                             to_hash.extend_from_slice(b".onion checksum");
@@ -697,7 +692,7 @@ async fn get_node_addrs_v2(
             }
             NetworkMessage::Ping(ping) => {
                 if let Err(e) = protocol
-                    .write(&Payload::genuine(V2Serialize(V2NetworkMessage::Pong(ping))))
+                    .write(&v2_payload(NetworkMessage::Pong(Pong::from_ping(&ping))))
                     .await
                 {
                     return Err(Box::new(std::io::Error::other(e.to_string())));

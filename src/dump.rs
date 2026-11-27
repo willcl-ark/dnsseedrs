@@ -8,8 +8,8 @@ use std::{
 };
 
 use async_compression::tokio::write::GzipEncoder;
-use bitcoin::network::Network;
 use log::{debug, info, warn};
+use network::Network;
 use tokio::fs::{metadata, rename, File};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::{sleep, Duration};

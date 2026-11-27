@@ -23,8 +23,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use bitcoin::network::Network;
 use clap::Parser;
+use network::{Network, TestnetVersion};
 
 #[derive(Parser)]
 #[command(version, about, long_about)]
@@ -109,8 +109,8 @@ async fn main() {
     let chain_p = Network::from_core_arg(&args.chain);
     match chain_p {
         Ok(Network::Bitcoin)
-        | Ok(Network::Testnet)
-        | Ok(Network::Testnet4)
+        | Ok(Network::Testnet(TestnetVersion::V3))
+        | Ok(Network::Testnet(TestnetVersion::V4))
         | Ok(Network::Signet) => (),
         _ => {
             eprintln!("Unsupported network type: {}", args.chain);

@@ -14,7 +14,12 @@ rustPlatform.buildRustPackage {
   pname = cargoToml.package.name;
   version = cargoToml.package.version;
   src = lib.cleanSource ./.;
-  cargoLock.lockFile = ./Cargo.lock;
+  cargoLock = {
+    lockFile = ./Cargo.lock;
+    outputHashes = {
+      "bitcoin-p2p-messages-0.1.0" = "sha256-t2ZW30DSa+K+cvkuoHBQ8AU8Jqhfkazh6Z8lVah05PQ=";
+    };
+  };
 
   nativeBuildInputs = [ pkg-config ];
   buildInputs =

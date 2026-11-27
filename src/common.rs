@@ -4,9 +4,10 @@ use std::{
 };
 
 use base32ct::{Base32Unpadded, Encoding};
-use bitcoin::{network::Network, p2p::ServiceFlags};
 use curve25519_dalek::{edwards::CompressedEdwardsY, traits::IsIdentity};
 use log::debug;
+use network::{Network, TestnetVersion};
+use p2p::{NetworkExt, ServiceFlags};
 use sha3::{Digest, Sha3_256};
 
 #[allow(clippy::upper_case_acronyms)]
@@ -242,22 +243,11 @@ pub fn parse_address(addr: &str) -> Result<NodeAddress, &'static str> {
     Err("Invalid address")
 }
 
-fn default_port(chain: &Network) -> u16 {
-    match chain {
-        Network::Bitcoin => 8333,
-        Network::Testnet => 18333,
-        Network::Testnet4 => 48333,
-        Network::Signet => 38333,
-        Network::Regtest => 18444,
-        &_ => 0,
-    }
-}
-
 fn min_blocks(chain: &Network) -> i32 {
     match chain {
         Network::Bitcoin => 880000,
-        Network::Testnet => 3600000,
-        Network::Testnet4 => 65000,
+        Network::Testnet(TestnetVersion::V3) => 3600000,
+        Network::Testnet(TestnetVersion::V4) => 65000,
         Network::Signet => 230000,
         _ => 1,
     }
@@ -267,7 +257,7 @@ pub fn is_good(node: &NodeInfo, chain: &Network) -> bool {
     match node.addr.host {
         Host::I2P(..) => (),
         _ => {
-            if node.addr.port != default_port(chain) {
+            if node.addr.port != chain.default_p2p_port() {
                 return false;
             }
         }
