@@ -1034,6 +1034,10 @@ async fn fill_cache(
         let refill_start = time::Instant::now();
         info!("Starting DNS cache refill from db");
 
+        let refill_now = time::SystemTime::now()
+            .duration_since(time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let mut scanned_nodes = 0_usize;
         let candidates = {
             let mut candidates = Vec::<NodeInfo>::new();
@@ -1049,7 +1053,7 @@ async fn fill_cache(
                 let Ok(Some(node)) = node_res else {
                     continue;
                 };
-                if !is_good(&node, &seeder.chain) {
+                if !is_good(&node, &seeder.chain, refill_now) {
                     continue;
                 }
                 match node.addr.host {

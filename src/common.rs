@@ -257,7 +257,9 @@ fn min_blocks(chain: &Network) -> i32 {
     }
 }
 
-pub fn is_good(node: &NodeInfo, chain: &Network) -> bool {
+pub const MAX_GOOD_LAST_SEEN_AGE_SECS: u64 = 3 * 24 * 60 * 60;
+
+pub fn is_good(node: &NodeInfo, chain: &Network, now: u64) -> bool {
     match node.addr.host {
         Host::I2P(..) => {
             if node.addr.port != 0 {
@@ -269,6 +271,9 @@ pub fn is_good(node: &NodeInfo, chain: &Network) -> bool {
                 return false;
             }
         }
+    }
+    if node.last_seen == 0 || now.saturating_sub(node.last_seen) > MAX_GOOD_LAST_SEEN_AGE_SECS {
+        return false;
     }
     if !ServiceFlags::from(node.services).has(ServiceFlags::NETWORK) {
         return false;
@@ -317,9 +322,11 @@ pub enum BindProtocol {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_address;
+    use super::{is_good, parse_address, NodeInfo, MAX_GOOD_LAST_SEEN_AGE_SECS};
     use base32ct::{Base32Unpadded, Encoding};
     use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
+    use network::Network;
+    use p2p::ServiceFlags;
     use sha3::{Digest, Sha3_256};
 
     fn onion_address(key: [u8; 32], version: u8) -> String {
@@ -390,5 +397,24 @@ mod tests {
         assert!(parse_address(&format!("{host}:0")).is_ok());
         assert!(parse_address(&format!("{host}:8333")).is_err());
         assert!(parse_address(&format!("{host}:1")).is_err());
+    }
+
+    #[test]
+    fn is_good_requires_recent_last_seen() {
+        let now = 1_790_000_000;
+        let mut node = NodeInfo::new("8.8.8.8:8333".to_string()).unwrap();
+        node.services = ServiceFlags::NETWORK.to_u64();
+        node.protocol_version = 70016;
+        node.starting_height = 900_000;
+        node.try_count = 100;
+        node.reliability_1m = 0.95;
+
+        assert!(!is_good(&node, &Network::Bitcoin, now));
+
+        node.last_seen = now - MAX_GOOD_LAST_SEEN_AGE_SECS;
+        assert!(is_good(&node, &Network::Bitcoin, now));
+
+        node.last_seen = now - MAX_GOOD_LAST_SEEN_AGE_SECS - 1;
+        assert!(!is_good(&node, &Network::Bitcoin, now));
     }
 }

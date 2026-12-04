@@ -105,11 +105,15 @@ pub async fn dumper_thread(db_file: &str, dump_file: &str, chain: &Network) {
             "try_count",
         );
         let _ = txt_tmp_file.write(header.as_bytes()).await.unwrap();
+        let dump_now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         for node in nodes {
             let line = format!(
                 "{:<70}{:<6}{:<12}{:>6.2}% {:>6.2}% {:>6.2}% {:>6.2}% {:>7.2}% {:<8}{:0>16x}  {:<8}\"{}\" {} {}\n",
                 node.addr.to_string(),
-                i32::from(is_good(&node, chain)),
+                i32::from(is_good(&node, chain, dump_now)),
                 node.last_seen,
                 node.reliability_2h * 100.0,
                 node.reliability_8h * 100.0,
