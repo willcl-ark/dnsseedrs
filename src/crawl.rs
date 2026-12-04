@@ -400,7 +400,7 @@ async fn get_node_addrs_v1(
                 new_info.protocol_version = u32::from(ver.version);
                 ret_addrs.push(CrawledNode::UpdatedInfo(CrawlInfo {
                     node_info: new_info,
-                    age,
+                    age: success_reliability_age(node, age),
                 }));
             }
             NetworkMessage::Addr(addrs) => {
@@ -613,7 +613,7 @@ async fn get_node_addrs_v2(
                 new_info.protocol_version = u32::from(ver.version);
                 ret_addrs.push(CrawledNode::UpdatedInfo(CrawlInfo {
                     node_info: new_info,
-                    age,
+                    age: success_reliability_age(node, age),
                 }));
             }
             NetworkMessage::Addr(addrs) => {
@@ -764,7 +764,7 @@ async fn crawl_node(node: &NodeInfo, net_status: NetStatus) -> Vec<CrawledNode> 
         .duration_since(time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let age = tried_timestamp - node.last_tried;
+    let age = crawl_age(node.last_tried, tried_timestamp);
     let mut ret_addrs = Vec::<CrawledNode>::new();
 
     debug!("Trying {}, current try = {}", node.addr, node.try_count + 1);
@@ -855,6 +855,22 @@ async fn crawl_node(node: &NodeInfo, net_status: NetStatus) -> Vec<CrawledNode> 
 
     debug!("Done {}", node.addr);
     ret_addrs
+}
+
+fn crawl_age(last_tried: u64, tried_timestamp: u64) -> u64 {
+    if last_tried == 0 {
+        0
+    } else {
+        tried_timestamp.saturating_sub(last_tried)
+    }
+}
+
+fn success_reliability_age(node: &NodeInfo, age: u64) -> u64 {
+    if node.last_seen == 0 {
+        0
+    } else {
+        age
+    }
 }
 
 fn calculate_reliability(good: bool, old_reliability: f64, age: u64, window: u64) -> f64 {
@@ -1529,9 +1545,10 @@ pub async fn crawler_thread(
 #[cfg(test)]
 mod tests {
     use super::{
-        never_seen_retry_delay, next_crawl_delay, persist_announced_node, persist_failed_node,
-        pop_queued_nodes, proxy_concurrency_caps, queue_watermarks, refill_leased_queues,
-        reserve_rate_slot, CrawlBucket, CrawlInfo, CrawlSlots, LeasedNodeQueues,
+        calculate_reliability, crawl_age, never_seen_retry_delay, next_crawl_delay,
+        persist_announced_node, persist_failed_node, pop_queued_nodes, proxy_concurrency_caps,
+        queue_watermarks, refill_leased_queues, reserve_rate_slot, success_reliability_age,
+        CrawlBucket, CrawlInfo, CrawlSlots, LeasedNodeQueues,
     };
     use crate::common::{NodeInfo, NodeTransport};
     use rusqlite::{params, Connection};
@@ -1924,5 +1941,35 @@ mod tests {
     fn proxy_concurrency_caps_clamp_to_proxy_limits() {
         assert_eq!(proxy_concurrency_caps(4), (4, 4));
         assert_eq!(proxy_concurrency_caps(600), (16, 8));
+    }
+
+    #[test]
+    fn first_crawl_does_not_initialize_reliability_to_full() {
+        let now = 1_790_000_000;
+        let fresh = NodeInfo::new("1.1.1.1:8333".to_string()).unwrap();
+        let age = crawl_age(fresh.last_tried, now);
+        assert_eq!(age, 0);
+        assert_eq!(
+            calculate_reliability(true, 0.0, success_reliability_age(&fresh, age), 3600 * 24 * 30),
+            0.0
+        );
+
+        let mut previously_failed = NodeInfo::new("1.1.1.1:8333".to_string()).unwrap();
+        previously_failed.last_tried = now - 7 * 86_400;
+        let retry_age = crawl_age(previously_failed.last_tried, now);
+        assert_eq!(retry_age, 7 * 86_400);
+        assert_eq!(success_reliability_age(&previously_failed, retry_age), 0);
+
+        let mut seen = NodeInfo::new("1.1.1.1:8333".to_string()).unwrap();
+        seen.last_tried = now - 86_400;
+        seen.last_seen = now - 86_400;
+        let seen_age = crawl_age(seen.last_tried, now);
+        let one_day_reliability = calculate_reliability(
+            true,
+            0.0,
+            success_reliability_age(&seen, seen_age),
+            3600 * 24 * 30,
+        );
+        assert!(one_day_reliability > 0.03 && one_day_reliability < 0.04);
     }
 }
