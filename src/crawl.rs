@@ -450,11 +450,9 @@ async fn get_node_addrs_v1(
                             .to_string())
                         }
                         AddrV2::I2p(host) => Ok(format!(
-                            "{}.b32.i2p:{}",
-                            Base32Unpadded::encode_string(&host),
-                            a.port
-                        )
-                        .to_string()),
+                            "{}.b32.i2p:0",
+                            Base32Unpadded::encode_string(&host)
+                        )),
                         _ => Err("unknown"),
                     };
                     match addrstr {
@@ -665,11 +663,9 @@ async fn get_node_addrs_v2(
                             .to_string())
                         }
                         AddrV2::I2p(host) => Ok(format!(
-                            "{}.b32.i2p:{}",
-                            Base32Unpadded::encode_string(&host),
-                            a.port
-                        )
-                        .to_string()),
+                            "{}.b32.i2p:0",
+                            Base32Unpadded::encode_string(&host)
+                        )),
                         _ => Err("unknown"),
                     };
                     match addrstr {
@@ -1846,7 +1842,7 @@ mod tests {
         );
         insert_node(
             &conn,
-            "udhdrtrcetjm5sxzskjyr5ztpeszydbh4dpl3pl4utgqqw2v4jna.b32.i2p:8333",
+            "udhdrtrcetjm5sxzskjyr5ztpeszydbh4dpl3pl4utgqqw2v4jna.b32.i2p:0",
             20,
         );
         insert_node(&conn, "1.1.1.1:8333", 30);
@@ -1866,7 +1862,7 @@ mod tests {
         assert_eq!(
             leased_addrs,
             vec![
-                "udhdrtrcetjm5sxzskjyr5ztpeszydbh4dpl3pl4utgqqw2v4jna.b32.i2p:8333".to_string(),
+                "udhdrtrcetjm5sxzskjyr5ztpeszydbh4dpl3pl4utgqqw2v4jna.b32.i2p:0".to_string(),
                 "1.1.1.1:8333".to_string(),
             ]
         );

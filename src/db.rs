@@ -358,4 +358,20 @@ mod tests {
             .unwrap();
         assert_eq!(schema_version, 4);
     }
+
+    #[test]
+    fn initialize_database_prunes_nonzero_i2p_ports() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let host = "udhdrtrcetjm5sxzskjyr5ztpeszydbh4dpl3pl4utgqqw2v4jna.b32.i2p";
+        initialize_database(&mut conn, &[format!("{host}:0"), format!("{host}:8333")]);
+
+        let addrs = conn
+            .prepare("SELECT address FROM nodes ORDER BY address")
+            .unwrap()
+            .query_map([], |row| row.get::<usize, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(addrs, vec![format!("{host}:0")]);
+    }
 }

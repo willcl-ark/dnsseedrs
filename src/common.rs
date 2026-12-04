@@ -235,6 +235,9 @@ pub fn parse_address(addr: &str) -> Result<NodeAddress, &'static str> {
         });
     }
     if host.len() == 60 && host.ends_with(".b32.i2p") {
+        if port != 0 {
+            return Err("I2P addresses must use port 0");
+        }
         return Ok(NodeAddress {
             host: Host::I2P(host.to_string()),
             port,
@@ -256,7 +259,11 @@ fn min_blocks(chain: &Network) -> i32 {
 
 pub fn is_good(node: &NodeInfo, chain: &Network) -> bool {
     match node.addr.host {
-        Host::I2P(..) => (),
+        Host::I2P(..) => {
+            if node.addr.port != 0 {
+                return false;
+            }
+        }
         _ => {
             if node.addr.port != chain.default_p2p_port() {
                 return false;
@@ -375,5 +382,13 @@ mod tests {
         }
         assert!(parse_address("8.8.8.8:8333").is_ok());
         assert!(parse_address("[::ffff:8.8.8.8]:8333").is_ok());
+    }
+
+    #[test]
+    fn require_i2p_port_zero() {
+        let host = "udhdrtrcetjm5sxzskjyr5ztpeszydbh4dpl3pl4utgqqw2v4jna.b32.i2p";
+        assert!(parse_address(&format!("{host}:0")).is_ok());
+        assert!(parse_address(&format!("{host}:8333")).is_err());
+        assert!(parse_address(&format!("{host}:1")).is_err());
     }
 }
