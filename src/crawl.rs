@@ -900,7 +900,7 @@ fn persist_announced_node(conn: &Connection, node: &NodeInfo, announced_at: u64)
         ON CONFLICT(address) DO UPDATE SET
             last_announced = MAX(nodes.last_announced, excluded.last_announced),
             next_crawl = CASE
-                WHEN excluded.last_announced > nodes.last_announced THEN
+                WHEN nodes.last_seen = 0 AND excluded.last_announced > nodes.last_announced THEN
                     MIN(
                         nodes.next_crawl,
                         MAX(excluded.last_announced, nodes.last_tried + ?)
@@ -908,7 +908,7 @@ fn persist_announced_node(conn: &Connection, node: &NodeInfo, announced_at: u64)
                 ELSE nodes.next_crawl
             END,
             crawl_bucket = CASE
-                WHEN excluded.last_announced > nodes.last_announced THEN ?
+                WHEN nodes.last_seen = 0 AND excluded.last_announced > nodes.last_announced THEN ?
                 ELSE nodes.crawl_bucket
             END",
         params![
@@ -945,8 +945,8 @@ fn persist_failed_node(conn: &Connection, info: &CrawlInfo) {
             reliability_1d = ?,
             reliability_1w = ?,
             reliability_1m = ?,
-            crawl_bucket = CASE WHEN last_announced > ? THEN ? ELSE ? END,
-            next_crawl = CASE WHEN last_announced > ? THEN next_crawl ELSE ? END
+            crawl_bucket = CASE WHEN last_seen = 0 AND last_announced > ? THEN ? ELSE ? END,
+            next_crawl = CASE WHEN last_seen = 0 AND last_announced > ? THEN next_crawl ELSE ? END
          WHERE address = ?",
         params![
             info.node_info.last_tried,
@@ -1762,6 +1762,57 @@ mod tests {
         assert_eq!(last_announced, 200);
         assert_eq!(next_crawl, 700);
         assert_eq!(crawl_bucket, CrawlBucket::Fresh.as_sql());
+    }
+
+    #[test]
+    fn repeated_announcement_keeps_seen_node_in_seen_bucket() {
+        let conn = setup_conn();
+        insert_scheduled_node(
+            &conn,
+            "8.8.8.8:8333",
+            100,
+            100,
+            5,
+            700,
+            CrawlBucket::Seen,
+        );
+        let mut node = NodeInfo::new("8.8.8.8:8333".to_string()).unwrap();
+        node.services = 1;
+
+        persist_announced_node(&conn, &node, 200);
+
+        let (last_announced, next_crawl, crawl_bucket): (u64, u64, i64) = conn
+            .query_row(
+                "SELECT last_announced, next_crawl, crawl_bucket
+                 FROM nodes WHERE address = ?",
+                ["8.8.8.8:8333"],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(last_announced, 200);
+        assert_eq!(next_crawl, 700);
+        assert_eq!(crawl_bucket, CrawlBucket::Seen.as_sql());
+
+        node.last_tried = 150;
+        node.last_seen = 100;
+        node.try_count = 5;
+        persist_failed_node(
+            &conn,
+            &CrawlInfo {
+                node_info: node,
+                age: 50,
+            },
+        );
+
+        let (next_crawl, crawl_bucket): (u64, i64) = conn
+            .query_row(
+                "SELECT next_crawl, crawl_bucket FROM nodes WHERE address = ?",
+                ["8.8.8.8:8333"],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(next_crawl, 750);
+        assert_eq!(crawl_bucket, CrawlBucket::Seen.as_sql());
     }
 
     #[test]

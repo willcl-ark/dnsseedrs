@@ -6,7 +6,7 @@ use log::warn;
 use rusqlite::{params, Connection};
 
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const CURRENT_DB_VERSION: i32 = 4;
+const CURRENT_DB_VERSION: i32 = 5;
 
 pub const NODE_SELECT_COLUMNS: &str = "address, last_tried, last_seen, user_agent, services, \
     starting_height, protocol_version, try_count, reliability_2h, reliability_8h, \
@@ -117,7 +117,8 @@ pub fn initialize_database(conn: &mut Connection, seednodes: &[String]) {
     )
     .unwrap();
 
-    let mut needs_transport_backfill = schema_version(conn) < 2;
+    let current_schema = schema_version(conn);
+    let mut needs_transport_backfill = current_schema < 2;
     if !has_column(conn, "transport") {
         conn.execute(
             "ALTER TABLE nodes ADD COLUMN transport INTEGER NOT NULL DEFAULT 0",
@@ -133,7 +134,8 @@ pub fn initialize_database(conn: &mut Connection, seednodes: &[String]) {
         )
         .unwrap();
     }
-    let mut needs_schedule_backfill = schema_version(conn) < 4;
+    let mut needs_schedule_backfill = current_schema < 4;
+    let needs_seen_bucket_fix = current_schema < 5;
     if !has_column(conn, "next_crawl") {
         conn.execute(
             "ALTER TABLE nodes ADD COLUMN next_crawl INTEGER NOT NULL DEFAULT 0",
@@ -203,8 +205,8 @@ pub fn initialize_database(conn: &mut Connection, seednodes: &[String]) {
         conn.execute(
             "UPDATE nodes SET
                 crawl_bucket = CASE
-                    WHEN try_count = 0 OR last_announced > last_tried THEN 0
                     WHEN last_seen > 0 THEN 1
+                    WHEN try_count = 0 OR last_announced > last_tried THEN 0
                     ELSE 2
                 END,
                 next_crawl = CASE
@@ -215,6 +217,12 @@ pub fn initialize_database(conn: &mut Connection, seednodes: &[String]) {
                         600 * (1 << MIN(MAX(try_count - 1, 0), 10))
                     )
                 END",
+            [],
+        )
+        .unwrap();
+    } else if needs_seen_bucket_fix {
+        conn.execute(
+            "UPDATE nodes SET crawl_bucket = 1 WHERE last_seen > 0 AND crawl_bucket != 1",
             [],
         )
         .unwrap();
@@ -356,7 +364,36 @@ mod tests {
         let schema_version: i32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(schema_version, 4);
+        assert_eq!(schema_version, 5);
+    }
+
+    #[test]
+    fn initialize_database_moves_seen_nodes_out_of_fresh_bucket() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        initialize_database(&mut conn, &[]);
+        conn.execute(
+            "INSERT INTO nodes (
+                address, last_tried, last_seen, user_agent, services, starting_height,
+                protocol_version, try_count, reliability_2h, reliability_8h,
+                reliability_1d, reliability_1w, reliability_1m, transport,
+                last_announced, next_crawl, crawl_bucket
+            ) VALUES('8.8.8.8:8333', 100, 100, '', x'0000000000000000', 0, 0, 5,
+                     0.0, 0.0, 0.0, 0.0, 0.0, 0, 200, 700, 0)",
+            [],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 4).unwrap();
+
+        initialize_database(&mut conn, &[]);
+
+        let crawl_bucket: i64 = conn
+            .query_row(
+                "SELECT crawl_bucket FROM nodes WHERE address = '8.8.8.8:8333'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(crawl_bucket, 1);
     }
 
     #[test]
